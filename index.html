@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>スタンドアップ ミーティング タイマー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-950 text-white min-h-screen flex flex-col items-center p-4">
+<h1 class="text-2xl font-bold mt-4 mb-1">スタンドアップ タイマー</h1>
+<p class="text-gray-400 text-sm mb-4">各メンバーの発言時間を管理します</p>
+
+<div class="w-full max-w-lg">
+  <!-- Setup -->
+  <div id="setupArea" class="bg-gray-800 rounded-xl p-4 mb-4">
+    <h2 class="font-bold text-gray-300 mb-3">参加者設定</h2>
+    <div class="flex gap-2 mb-3">
+      <input id="memberInput" class="flex-1 bg-gray-700 px-3 py-2 rounded text-sm" placeholder="参加者名を入力" aria-label="参加者名">
+      <input type="number" id="timeInput" value="120" min="30" max="600" step="30" class="w-24 bg-gray-700 px-3 py-2 rounded text-sm text-right" aria-label="持ち時間（秒）">
+      <span class="self-center text-gray-400 text-sm">秒</span>
+      <button id="addMemberBtn" class="bg-blue-600 hover:bg-blue-500 px-3 py-2 rounded text-sm" aria-label="追加">追加</button>
+    </div>
+    <div id="memberList" class="space-y-1 mb-3"></div>
+    <button id="startSessionBtn" class="w-full bg-green-600 hover:bg-green-500 py-3 rounded-lg font-bold" aria-label="セッション開始">▶ セッション開始</button>
+  </div>
+
+  <!-- Active timer -->
+  <div id="timerArea" class="hidden">
+    <div id="timerCard" class="rounded-2xl p-8 mb-4 text-center transition-all duration-500">
+      <div id="currentName" class="text-3xl font-bold mb-2"></div>
+      <div id="timerDisplay" class="text-7xl font-mono font-bold mb-4"></div>
+      <div class="w-full bg-gray-700 rounded-full h-3 mb-6">
+        <div id="timerBar" class="h-3 rounded-full transition-all duration-1000"></div>
+      </div>
+      <div id="timerStatus" class="text-sm text-gray-300 mb-4"></div>
+      <div class="flex gap-3 justify-center">
+        <button id="pauseBtn" class="bg-yellow-600 hover:bg-yellow-500 px-6 py-2 rounded-lg font-bold" aria-label="一時停止">⏸ 一時停止</button>
+        <button id="nextBtn" class="bg-blue-600 hover:bg-blue-500 px-6 py-2 rounded-lg font-bold" aria-label="次の人">次へ →</button>
+        <button id="endBtn" class="bg-red-700 hover:bg-red-600 px-6 py-2 rounded-lg font-bold" aria-label="終了">■ 終了</button>
+      </div>
+    </div>
+
+    <div class="bg-gray-800 rounded-xl p-3 mb-4">
+      <h3 class="text-xs text-gray-400 mb-2">進捗</h3>
+      <div id="progressList" class="space-y-1 text-xs"></div>
+    </div>
+  </div>
+
+  <!-- Summary -->
+  <div id="summaryArea" class="hidden bg-gray-800 rounded-xl p-5">
+    <h2 class="font-bold text-xl mb-4 text-center">セッション完了 🎉</h2>
+    <div id="summaryContent" class="space-y-2 mb-4 text-sm"></div>
+    <div class="border-t border-gray-600 pt-3 flex justify-between font-bold">
+      <span>合計時間</span>
+      <span id="totalTime" class="text-yellow-400"></span>
+    </div>
+    <button id="restartBtn" class="mt-4 w-full bg-blue-600 hover:bg-blue-500 py-2 rounded-lg" aria-label="もう一度">もう一度設定する</button>
+  </div>
+</div>
+
+<script>
+let members = [
+  { name: '田中', time: 120 },
+  { name: '山田', time: 120 },
+  { name: '佐藤', time: 120 },
+];
+let currentIdx = 0;
+let remainingTime = 0;
+let totalTimeAlloc = 0;
+let timerInterval = null;
+let paused = false;
+let sessionResults = [];
+let startTime = null;
+let audioCtx = null;
+
+function beep(freq = 880, dur = 0.3, type = 'sine') {
+  try {
+    if (!audioCtx) audioCtx = new AudioContext();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.type = type; osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+    osc.start(); osc.stop(audioCtx.currentTime + dur);
+  } catch(e) {}
+}
+
+function renderMemberList() {
+  document.getElementById('memberList').innerHTML = members.map((m, i) =>
+    `<div class="flex gap-2 items-center bg-gray-700 rounded px-3 py-1.5 text-sm">
+      <span class="flex-1">${m.name}</span>
+      <span class="text-blue-300">${m.time}秒</span>
+      <button onclick="members.splice(${i},1);renderMemberList()" class="text-red-400 hover:text-red-200 ml-1" aria-label="${m.name}削除">×</button>
+    </div>`
+  ).join('');
+}
+
+document.getElementById('addMemberBtn').addEventListener('click', () => {
+  const name = document.getElementById('memberInput').value.trim();
+  const time = parseInt(document.getElementById('timeInput').value);
+  if (!name || members.length >= 10) return;
+  members.push({ name, time });
+  document.getElementById('memberInput').value = '';
+  renderMemberList();
+});
+
+document.getElementById('memberInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') document.getElementById('addMemberBtn').click();
+});
+
+function startSession() {
+  if (members.length === 0) return;
+  currentIdx = 0;
+  sessionResults = members.map(m => ({ name: m.name, alloc: m.time, used: 0 }));
+  totalTimeAlloc = members.reduce((s, m) => s + m.time, 0);
+  document.getElementById('setupArea').classList.add('hidden');
+  document.getElementById('timerArea').classList.remove('hidden');
+  startMember();
+}
+
+function startMember() {
+  const m = members[currentIdx];
+  remainingTime = m.time;
+  startTime = Date.now();
+  paused = false;
+  document.getElementById('pauseBtn').textContent = '⏸ 一時停止';
+  updateTimerUI();
+  renderProgress();
+
+  clearInterval(timerInterval);
+  timerInterval = setInterval(() => {
+    if (paused) return;
+    remainingTime--;
+    sessionResults[currentIdx].used = members[currentIdx].time - remainingTime;
+    updateTimerUI();
+    if (remainingTime <= 10 && remainingTime > 0) beep(880, 0.1);
+    if (remainingTime === 0) {
+      beep(440, 0.5, 'square');
+      setTimeout(() => beep(440, 0.5, 'square'), 600);
+      document.getElementById('timerStatus').textContent = '⚠️ 時間切れ！超過中...';
+    }
+  }, 1000);
+}
+
+function updateTimerUI() {
+  const m = members[currentIdx];
+  const pct = Math.max(0, (remainingTime / m.time) * 100);
+  const card = document.getElementById('timerCard');
+  const bar = document.getElementById('timerBar');
+  const display = document.getElementById('timerDisplay');
+
+  document.getElementById('currentName').textContent = m.name;
+
+  const mins = Math.floor(Math.abs(remainingTime) / 60);
+  const secs = Math.abs(remainingTime) % 60;
+  const sign = remainingTime < 0 ? '+' : '';
+  display.textContent = `${sign}${mins}:${String(secs).padStart(2,'0')}`;
+
+  if (remainingTime <= 0) {
+    card.style.background = '#7f1d1d'; bar.style.background = '#ef4444';
+    display.className = 'text-7xl font-mono font-bold mb-4 text-red-300';
+  } else if (remainingTime <= m.time * 0.2) {
+    card.style.background = '#78350f'; bar.style.background = '#f59e0b';
+    display.className = 'text-7xl font-mono font-bold mb-4 text-yellow-300';
+  } else {
+    card.style.background = '#1e3a5f'; bar.style.background = '#3b82f6';
+    display.className = 'text-7xl font-mono font-bold mb-4 text-white';
+  }
+  bar.style.width = pct + '%';
+
+  document.getElementById('timerStatus').textContent =
+    `${currentIdx + 1}人目 / ${members.length}人 | 次: ${currentIdx + 1 < members.length ? members[currentIdx + 1].name : '最後'}`;
+}
+
+function renderProgress() {
+  document.getElementById('progressList').innerHTML = members.map((m, i) => {
+    const r = sessionResults[i];
+    const done = i < currentIdx;
+    const active = i === currentIdx;
+    return `<div class="flex gap-2 items-center ${active ? 'text-white font-bold' : done ? 'text-green-400' : 'text-gray-500'}">
+      <span>${active ? '▶' : done ? '✓' : '○'}</span>
+      <span class="flex-1">${m.name}</span>
+      <span>${done ? r.used + '秒使用' : active ? (remainingTime >= 0 ? remainingTime + '秒残' : '超過+' + Math.abs(remainingTime) + '秒') : m.time + '秒'}</span>
+    </div>`;
+  }).join('');
+}
+
+document.getElementById('pauseBtn').addEventListener('click', () => {
+  paused = !paused;
+  document.getElementById('pauseBtn').textContent = paused ? '▶ 再開' : '⏸ 一時停止';
+});
+
+document.getElementById('nextBtn').addEventListener('click', () => {
+  clearInterval(timerInterval);
+  sessionResults[currentIdx].used = members[currentIdx].time - remainingTime;
+  currentIdx++;
+  if (currentIdx >= members.length) { showSummary(); return; }
+  startMember();
+});
+
+document.getElementById('endBtn').addEventListener('click', () => {
+  clearInterval(timerInterval);
+  sessionResults[currentIdx].used = members[currentIdx].time - remainingTime;
+  showSummary();
+});
+
+function showSummary() {
+  document.getElementById('timerArea').classList.add('hidden');
+  document.getElementById('summaryArea').classList.remove('hidden');
+
+  const total = sessionResults.slice(0, currentIdx + 1).reduce((s, r) => s + r.used, 0);
+  const mins = Math.floor(total / 60), secs = total % 60;
+  document.getElementById('totalTime').textContent = `${mins}分${secs}秒`;
+
+  document.getElementById('summaryContent').innerHTML = sessionResults.map((r, i) => {
+    if (i > currentIdx) return '';
+    const over = r.used > r.alloc;
+    return `<div class="flex gap-2 items-center justify-between">
+      <span>${i + 1}. ${r.name}</span>
+      <span class="${over ? 'text-red-400' : 'text-green-400'} font-mono">${r.used}秒 / ${r.alloc}秒</span>
+    </div>`;
+  }).filter(Boolean).join('');
+}
+
+document.getElementById('startSessionBtn').addEventListener('click', startSession);
+document.getElementById('restartBtn').addEventListener('click', () => {
+  document.getElementById('summaryArea').classList.add('hidden');
+  document.getElementById('setupArea').classList.remove('hidden');
+});
+
+renderMemberList();
+</script>
+</body>
+</html>
